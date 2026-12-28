@@ -1,0 +1,92 @@
+blueprint:
+  name: Ztlumit hudbu při hlasovém povelu / Duck music for voice commands
+  description: >-
+    Jakmile hlasový asistent zachytí probouzecí slovo, ztlumí hudbu, rádio nebo televizi. Když domluvíš,
+    vrátí původní hlasitost.
+
+
+    Lowers music, radio or TV as soon as your voice assistant hears the wake word and restores the volume when you
+    finish speaking.
+  domain: automation
+  author: tomaszbrna
+  source_url: https://github.com/tomaszbrna/ha-ztlumit-pri-povelu/blob/main/blueprints/automation/tomaszbrna/ztlumit-pri-povelu.yaml
+  homeassistant:
+    min_version: "2025.6.0"
+  input:
+    satelit:
+      name: Hlasový asistent / Voice assistant
+      selector:
+        entity:
+          filter:
+            - domain: assist_satellite
+    prehravace:
+      name: Co ztlumit / What to lower
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: media_player
+    hlasitost:
+      name: Na kolik ztlumit / Lower to
+      default: 5
+      selector:
+        number:
+          min: 0
+          max: 50
+          unit_of_measurement: "%"
+    odpoved:
+      name: Ztlumit i při odpovědi / Stay low during the answer
+      default: false
+      selector:
+        boolean: {}
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input satelit
+    to: listening
+
+variables:
+  satelit: !input satelit
+  prehravace: !input prehravace
+  hlasitost_pct: !input hlasitost
+  odpoved: !input odpoved
+
+actions:
+  - variables:
+      ztlumit: >-
+        {% set ns = namespace(l=[]) %}
+        {% for p in prehravace if is_state(p, 'playing') %}
+          {% set v = state_attr(p, 'volume_level') | float(-1) %}
+          {% if v > hlasitost_pct / 100 + 0.01 %}{% set ns.l = ns.l + [{'id': p, 'v': v}] %}{% endif %}
+        {% endfor %}
+        {{ ns.l }}
+  - condition: template
+    value_template: "{{ ztlumit | count > 0 }}"
+  - action: media_player.volume_set
+    continue_on_error: true
+    target:
+      entity_id: "{{ ztlumit | map(attribute='id') | list }}"
+    data:
+      volume_level: "{{ hlasitost_pct / 100 }}"
+  - wait_template: >-
+      {{ states(satelit) not in (['listening', 'processing', 'responding'] if odpoved else ['listening']) }}
+    timeout: "00:01:00"
+    continue_on_timeout: true
+  - repeat:
+      for_each: "{{ ztlumit }}"
+      sequence:
+        - alias: Jen když hlasitost mezitím nikdo nezměnil
+          if:
+            - condition: template
+              value_template: >-
+                {{ (state_attr(repeat.item.id, 'volume_level') | float(-1) - hlasitost_pct / 100) | abs < 0.02 }}
+          then:
+            - action: media_player.volume_set
+              continue_on_error: true
+              target:
+                entity_id: "{{ repeat.item.id }}"
+              data:
+                volume_level: "{{ repeat.item.v }}"
